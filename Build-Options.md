@@ -141,4 +141,12 @@ Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) targ
 - **WHEN** an ISO built with `make iso LAYOUT_STOP=5` boots a 0.1 disk with four stores
 - **THEN** it copies the four stores, writes the commit marker and halts before removing any source
 
+### Requirement: JUDGE
+`JUDGE` SHALL name the goal judge file, default models/decider-0.8b-judge-q8_0-v3.asmbin (the T103 tune of decider-0.8b exported with tools/export_weights.py, not in the repository); when the file exists `make iso` SHALL copy it into the ISO as boot/judge.asmbin and add it as a third module (module_string judge) to the ISO's limine.conf; when it does not exist the ISO has no judge.
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) JUDGE, target iso; [kernel/src/main.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/main.rs)
+
+#### Scenario: No judge file
+- **WHEN** the user runs `make iso` without models/decider-0.8b-judge-q8_0-v3.asmbin
+- **THEN** the ISO boots with the agent model and the embedder only, and `!set judge on` says no judge model is loaded
+
 Source of this page: [openspec/specs/build-options/spec.md](https://github.com/tcsenpai/ringzero/blob/main/openspec/specs/build-options/spec.md)
