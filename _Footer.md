@@ -1,1 +1,1 @@
-Generated from [openspec/specs](https://github.com/tcsenpai/ringzero/tree/main/openspec/specs) at 0221909 by tools/wiki_gen.py. Do not edit here: change the spec and regenerate.
+Generated from [openspec/specs](https://github.com/tcsenpai/ringzero/tree/main/openspec/specs) at 1f0b225 by tools/wiki_gen.py. Do not edit here: change the spec and regenerate.
