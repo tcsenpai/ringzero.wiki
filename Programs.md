@@ -1,7 +1,7 @@
 # Programs
 
 ## Purpose
-Baseline of how ringzero runs user programs in ring 0: WASI preview1 programs on the wasmi interpreter and MicroPython snippets, from the shell and from the agent's tools, with their budgets, limits, output caps and file access rules.
+Baseline of how ringzero runs user programs in ring 0: WASI preview1 programs on Wasmtime (pinned precompiled apps) or the wasmi interpreter, and MicroPython snippets, from the shell and from the agent's tools, with their budgets, limits, output caps and file access rules.
 
 ## Requirements
 
@@ -15,7 +15,7 @@ Source: [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 
 #### Scenario: status line after a run
 - **WHEN** `!wasm /bin/rztest.wasm` finishes
-- **THEN** the console shows a final line starting with `[wasm] ` that holds the outcome, the time in ms, the budget, the fuel in M, the memory in KiB, the cap in MiB and the kernel heap peak in MiB
+- **THEN** the console shows a final line starting with `[wasm] ` that holds the outcome, the time in ms, the budget, the fuel in M (wasmi) or `wasmtime`, the memory in KiB, the cap in MiB and the kernel heap peak in MiB
 
 ### Requirement: Program name resolution
 The system SHALL resolve a program word that has no `/` as `/bin/NAME`, then `/bin/NAME.wasm`, and otherwise as `/bin/coreutils.wasm` with argv[0] set to NAME (the multicall coreutils tool). A word that contains `/` is used as a path, outside /bin without a fallback. argv[0] is the base name without `.wasm`.
@@ -41,17 +41,53 @@ Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kern
 - **WHEN** the command is `a 'b`
 - **THEN** the run is refused with `unterminated quote`
 
+### Requirement: WASI engine choice and pinned .cwasm
+The system SHALL run a WASI program on Wasmtime when `wasm_engine` (/sys/module/ringzero/parameters) is `wasmtime` and its .wasm's SHA-256 is in the kernel's manifest, loading /var/lib/ringzero/cwasm/NAME.cwasm only if its SHA-256 is the pinned one; every other run SHALL use wasmi. Both engines SHALL share the WASI host functions and limits.
+Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) run, engine; [kernel/src/wt.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wt.rs) module_for, exec, param_read, param_write; [kernel/src/wasi.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasi.rs) link_wasi
+
+#### Scenario: a shipped app
+- **WHEN** the user types `!run lua -v` on a disk made by `make wasm-apps` and an ISO built after it
+- **THEN** the log shows `wt: /var/lib/ringzero/cwasm/lua.cwasm loaded for /bin/lua.wasm` and the status line ends in `wasmtime`
+
+#### Scenario: a tampered .cwasm
+- **WHEN** a byte of /var/lib/ringzero/cwasm/lua.cwasm is changed and the user types `!run lua -v`
+- **THEN** the load is refused in the log and Lua runs on wasmi (`N M fuel` in the status line)
+
+#### Scenario: a program built on ringzero
+- **WHEN** the user runs a program that `cc` made
+- **THEN** it runs on wasmi
+
+#### Scenario: a bad engine value
+- **WHEN** the user writes `fast` to /sys/module/ringzero/parameters/wasm_engine
+- **THEN** the write fails with `invalid argument` and the engine choice is unchanged
+
+### Requirement: WASI file writes and the disk flush
+The system SHALL write a WASI program's file data to the device at each write but SHALL flush the device cache only at fd_close, fd_sync, fd_datasync, the end of the run, and fs sync (`!sync`, poweroff, reboot, hibernation).
+Source: [kernel/src/wasi.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasi.rs) link_wasi; [kernel/src/blk.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/blk.rs) defer_flush, flush_deferred, flush_now; [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) run; [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) sync
+
+#### Scenario: written and closed
+- **WHEN** a program writes a file in 5000 small writes and closes it
+- **THEN** the file reads back the same in the same boot and after a reboot
+
 ### Requirement: WASI time budget in fuel slices
-The system SHALL give a shell WASI run 60000 ms and an agent `run_wasm` run 10000 ms, SHALL run the program in fuel slices of 10,000,000 checking the deadline between slices, and SHALL stop a run past its deadline with `stopped: time budget exceeded`.
-Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) SHELL_MS, SLICE, out, stop, run, status
+The system SHALL give a shell or agent WASI run the seconds in /sys/module/ringzero/parameters/wasm_timeout (default 60, 1 to 86400), SHALL check it every 10 M fuel (wasmi) or 10 ms (Wasmtime), and SHALL stop a run past it with `stopped: time budget exceeded` (the agent's result adds the budget and the file).
+Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) SHELL_S, PARAM, param_read, param_write, budget, shell_cmd, tool, SLICE, out, stop, run, status; [kernel/src/sysfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/sysfs.rs) nodes, read; [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) write
 
 #### Scenario: runaway loop from the agent
 - **WHEN** a `run_wasm` program loops forever
-- **THEN** it is stopped after about 10000 ms and the tool result ends with `[stopped: time budget exceeded]`
+- **THEN** it is stopped after about 60 s (wasm_timeout) and the tool result ends with `[stopped: time budget exceeded (60 s, set in /sys/module/ringzero/parameters/wasm_timeout)]`
 
 #### Scenario: REPL waits for the user
 - **WHEN** a shell run blocks reading a typed line for 90 s
 - **THEN** the run is not stopped by the budget, because time waiting for typed input is added to the deadline (kernel/src/wasm.rs:319-327)
+
+#### Scenario: a bad budget value
+- **WHEN** the user types `!write /sys/module/ringzero/parameters/wasm_timeout 0`
+- **THEN** the write fails with `invalid argument: wasm_timeout takes seconds, 1 to 86400`
+
+#### Scenario: a longer shell budget
+- **WHEN** the user types `!write /sys/module/ringzero/parameters/wasm_timeout 300` and then a `!run` that computes for 100 s
+- **THEN** the run finishes and its status line shows `budget 300000 ms`
 
 ### Requirement: WASI interruption by Ctrl-C
 The system SHALL poll for Ctrl-C at most every 10 ms during a WASI run, including inside `poll_oneoff` sleeps and console reads, and SHALL end the run with the status `interrupted (Ctrl-C)`.
@@ -110,12 +146,16 @@ Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kern
 - **THEN** the module links, the call returns 52 and the kernel log has one `sock_accept is not implemented (ENOSYS)` line
 
 ### Requirement: WASI file sandbox
-The system SHALL give every WASI run one preopened directory `/` as fd 3, SHALL resolve paths relative to a directory fd, SHALL refuse absolute paths and any `..` that climbs above `/` with ENOTCAPABLE (76), and SHALL log a `sandbox: ... climbs above the preopened /, refused` warning for the latter.
-Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) file, resolve, fd_prestat_get, fd_prestat_dir_name, run
+The system SHALL give every WASI run the preopened directory `/` as fd 3 and the same directory as `.`, the working directory, as fd 4, SHALL resolve paths relative to a directory fd, SHALL refuse absolute paths and any `..` that climbs above `/` with ENOTCAPABLE (76), and SHALL log a `sandbox: ... climbs above the preopened /, refused` warning for the latter.
+Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) PREOPENS, resolve, fd_prestat_get, fd_prestat_dir_name, run
 
 #### Scenario: escape attempt
 - **WHEN** a program opens `../../etc/passwd` from fd 3
 - **THEN** path_open returns 76 and nothing is opened
+
+#### Scenario: a relative path with XCC's libc
+- **WHEN** the user types `!run cc -o t/hello.wasm t/hello.c`
+- **THEN** cc.wasm finds `t/hello.c` through the `.` preopen and writes `/t/hello.wasm`
 
 ### Requirement: Program stdin, terminal and environment
 The system SHALL give a `run_wasm` run a stdin at EOF unless `< FILE` is given, and a shell run the console as a terminal: fd 0 reads typed lines, `/dev/tty` gives raw bytes, and isatty() is true. The environment SHALL be `HOME=/`, `PWD=/`, `PATH=/bin`, `TERM=dumb`, `PYTHON_BASIC_REPL=1`.
@@ -142,7 +182,7 @@ Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kern
 - **THEN** the system runs `wc` with arguments `-l /a.txt`, and a repeated program name in args is dropped (kernel/src/wasm.rs:1066-1080)
 
 ### Requirement: WASI exit and trap outcome
-The system SHALL report `exit 0` when `_start` returns, `exit N` when the program calls proc_exit(N), and `trap: MSG` with wasmi's message for any other trap or host error; the interpreter state is dropped after every run and every run uses a fresh Engine and Store.
+The system SHALL report `exit 0` when `_start` returns, `exit N` when the program calls proc_exit(N), and `trap: MSG` with the engine's message for any other trap or host error; every run uses a fresh Store (wasmi: a fresh Engine too; Wasmtime keeps one Engine and caches loaded modules in its code region).
 Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) Run, status, run, link
 
 #### Scenario: proc_exit
@@ -240,6 +280,58 @@ Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kern
 #### Scenario: Boot log
 - **WHEN** the system boots
 - **THEN** the boot log has the change gate self-test line with PASS
+
+### Requirement: Unlink of an open file
+When a program unlinks a file that one of its fds has open, the system SHALL remove the name at once for the program's lookups (open and stat return ENOENT, creating the name returns EEXIST) and SHALL keep the data readable and writable through the open fds until the last of them closes or the run ends, then delete the file.
+Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) unlinked, is_open, gone, close, closed, path_op, run
+
+#### Scenario: tmpfile
+- **WHEN** a program calls tmpfile() (create /tmp/tmpXXXXXX, unlink it, write, seek to 0, read)
+- **THEN** it reads back what it wrote, and after the run /tmp has no tmpXXXXXX file
+
+### Requirement: C compiler
+The data disk prepared by `make xcc` SHALL hold XCC's wcc as `/bin/cc.wasm`, its headers in `/usr/include`, its start code and libc in `/usr/lib` and its license in `/usr/share/licenses/xcc`, so that `!run cc -o OUT.wasm FILE.c` builds a WASI program that `!run OUT.wasm` runs.
+Source: [tools/xcc.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/xcc.sh); [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) target xcc; [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) program
+
+#### Scenario: hello world
+- **WHEN** the user types `!run cc -o /t/hello.wasm /t/hello.c` and then `!run /t/hello.wasm a b`
+- **THEN** both runs end with `exit 0` and the program prints its greeting
+
+### Requirement: Legacy WebAssembly exceptions
+The system SHALL run a module with legacy exception instructions (`try`, `catch`, `catch_all`, `throw`, `rethrow`) by lowering it to plain WebAssembly at load, SHALL trap when an exception leaves `_start`, SHALL load a module without a tag section unchanged, and SHALL refuse other forms (`delegate`, exnref, ...) with a message starting `exceptions:`.
+Source: [kernel/src/wasm_eh.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm_eh.rs) lower (validates the module first); [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) run; [tools/wasm/eh_bad.py](https://github.com/tcsenpai/ringzero/blob/main/tools/wasm/eh_bad.py)
+
+#### Scenario: a malformed module with a tag section
+- **WHEN** the user runs a module from tools/wasm/eh_bad.py (a call to a missing function inside a try)
+- **THEN** the run prints `exceptions: invalid module: unknown function 99: ...`, nothing runs and the kernel keeps going
+
+#### Scenario: setjmp and longjmp built by cc
+- **WHEN** the user types `!run cc -o /tmp/lj.wasm /xcc/libsrc/tests/longjmp_test.c` and `!run /tmp/lj.wasm`
+- **THEN** every test of the file passes and the run ends with `exit 0`
+
+#### Scenario: errors caught in Lua built on ringzero
+- **WHEN** Lua built by cc.wasm runs `print(pcall(error, "boom"))`
+- **THEN** it prints `false	boom` and keeps running
+
+### Requirement: Lua built on ringzero
+The data disk prepared by `make lua-src` SHALL hold the Lua 5.4.8 sources patched for wcc in /usr/src/lua (src, rz with the libc additions, tests, an empty o), so that one `!run cc -c` per file and one link, the commands tools/lua.sh writes to cmds.txt, build /usr/src/lua/lua.wasm on ringzero.
+Source: [tools/lua.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/lua.sh); [tools/lua/lua-5.4.8-wcc.patch](https://github.com/tcsenpai/ringzero/blob/main/tools/lua/lua-5.4.8-wcc.patch); tools/lua/rz; [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) target lua-src
+
+#### Scenario: the check script
+- **WHEN** the user runs `!run /usr/src/lua/lua.wasm /usr/src/lua/check.lua` after the build
+- **THEN** it prints `check: 20 ok` and the run ends with `exit 0`
+
+### Requirement: C compiler's libc
+The libc that cc.wasm is built with and links into programs (XCC's, with tools/xcc/libc.patch) SHALL allocate in O(1) with size classes, buffer writes to regular files fully, and give a character pushed back by ungetc to the next read of any kind.
+Source: [tools/xcc/libc.patch](https://github.com/tcsenpai/ringzero/blob/main/tools/xcc/libc.patch); [tools/xcc.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/xcc.sh)
+
+#### Scenario: ungetc then fread
+- **WHEN** a program built by cc reads a character with fgetc, pushes it back with ungetc and calls fread for 3 bytes
+- **THEN** fread returns 3 and its first byte is the pushed-back character
+
+#### Scenario: hex float without digits
+- **WHEN** Lua built by cc runs `print(tonumber("0x 2"))`
+- **THEN** it prints `nil`
 
 ## Open questions
 - OPEN: pure C loops inside MicroPython (a huge bigint power such as `10**10**8`, a giant str()) never reach the VM hook, so the budget and Ctrl-C may not stop them; stated only in a comment (kernel/src/upy.rs:4-7) and docs/M5_MICROPYTHON_RESULT.md, not confirmable from the code paths.

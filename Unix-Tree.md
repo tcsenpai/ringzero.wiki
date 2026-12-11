@@ -19,15 +19,15 @@ The system SHALL serve a virtual read-only /sys with class/block/vda/{size (512-
 Source: [kernel/src/sysfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/sysfs.rs) nodes, entry, list, read; [kernel/src/procfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/procfs.rs) pci_scan; [kernel/src/blk.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/blk.rs) location, size; [kernel/src/smp.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/smp.rs)
 
 #### Scenario: Disk size
-- **WHEN** the disk is 512 MiB and the user types `!cat /sys/class/block/vda/size`
-- **THEN** the shell prints 1048576
+- **WHEN** the disk is 2048 MiB and the user types `!cat /sys/class/block/vda/size`
+- **THEN** the shell prints 4194304
 
 #### Scenario: Inference cores
 - **WHEN** the user types `!set cores 4` and then `!cat /sys/devices/system/cpu/inference`
 - **THEN** the shell prints `0-3`
 
 ### Requirement: Virtual trees are read-only
-Every write, append, truncate, create, mkdir, rm or rename under /proc, /sys (but a write of /sys/power/state), /dev (but a write of the data devices and the console), /dev/vda, /etc/os-release or /etc/passwd SHALL fail with `read-only file system` in the shell and the agent tools and with EROFS (69) for a WASI program.
+Every write, append, truncate, create, mkdir, rm or rename under /proc, /sys (but /sys/power/state and, from the shell or agent, module/ringzero/parameters), /dev (but a write of the data devices and the console), /dev/vda, /etc/os-release or /etc/passwd SHALL fail with `read-only file system` in the shell and the agent tools and with EROFS (69) for a WASI program.
 Source: [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) ROFS, mount_of, check_rw, write; [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) data_ro, path_open
 
 #### Scenario: Program writes sysfs
@@ -74,8 +74,52 @@ Source: [kernel/src/devfs.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 - **WHEN** python3 reads 512 bytes from /dev/vda
 - **THEN** it gets the FAT boot sector of the disk
 
+### Requirement: Framebuffer info
+/dev/fb0 SHALL read as text (size, pitch, bpp and whether the console or the GraphicServer owns the framebuffer) for the shell's `!cat`, the agent's cat and programs; every write to it SHALL fail as on a read-only file system (programs: EROFS).
+Source: [kernel/src/devfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/devfs.rs) NAMES, writable; [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) virt_read; [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) path_open; [kernel/src/gs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/gs.rs) fb0
+
+#### Scenario: Reading it
+- **WHEN** the user types `!cat /dev/fb0`
+- **THEN** the output has a `size: WxH` line and `owner: console` with the GUI off
+
+### Requirement: GraphicServer panel files
+/dev/gs SHALL list the panels left, events, net and files; reading one SHALL give its size, owner and command format. A write SHALL be a command stream checked whole first: a malformed line SHALL fail it with `invalid argument` (EINVAL) and change nothing. A good write SHALL take the panel until `release`, drawing clipped to it.
+Source: [kernel/src/devfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/devfs.rs); [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) fd_write; [kernel/src/gs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/gs.rs) parse, write_to, info
+
+#### Scenario: A client draws
+- **WHEN** the GUI is on and the user types `!run gspanel events`
+- **THEN** the events panel shows the program's text and `!cat /proc/gs/status` has `panel events: client`
+
+#### Scenario: Malformed command
+- **WHEN** the user types `!write /dev/gs/net rect 40 0 0 1 1 FF0000`
+- **THEN** the write fails with `invalid argument: a /dev/gs number is out of range (0 to 65535, slots 0 to 31)` and the panel is unchanged
+
+### Requirement: App tabs
+/dev/gs/new SHALL give a program that opens it read-write a new center tab named after the program, shown and focused, at most six at once. Writes SHALL draw on the tab, reads SHALL return its input events. Closing the file or the program's end SHALL remove the tab. /proc/gs/apps SHALL list the open app tabs.
+Source: [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) path_open, fd_read, AppTab; [kernel/src/gs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/gs.rs) app_open, app_read, app_close, proc_apps; tools/wasm/gsclock
+
+#### Scenario: A clock in a tab
+- **WHEN** the GUI is on and the user types `!run gsclock`, presses `a` and then `q`
+- **THEN** a tab `gsclock` shows the clock while it runs, the program prints `last key a` and its line `wasi gsclock` from /proc/gs/apps, and after it ends `!cat /proc/gs/apps` lists no tab
+
+#### Scenario: Events
+- **WHEN** a program reads its /dev/gs/new file while the user presses `a` and clicks in the tab
+- **THEN** it reads `key a` and `click COL ROW` lines; with no input a read returns 0 bytes after one second
+
+#### Scenario: Ctrl-Q
+- **WHEN** a program's app tab is shown and the user presses Ctrl-Q
+- **THEN** the program is stopped and its tab removed
+
+### Requirement: Mouse device
+/dev/input/mice SHALL give the PS/2 mouse's 3-byte packets (Linux mousedev format) to programs once the GUI switched the mouse on; a read SHALL wait for one packet.
+Source: [kernel/src/mouse.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/mouse.rs); [kernel/src/devfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/devfs.rs); [kernel/src/wasm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasm.rs) fd_read
+
+#### Scenario: Reading packets
+- **WHEN** the GUI is on and the user types `!run od -An -tx1 -N6 /dev/input/mice` and moves the mouse
+- **THEN** od prints two packets, each starting with a byte that has bit 3 set
+
 ### Requirement: Devices are not read by cat
-The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
+The shell's `!cat` and the agent's cat SHALL refuse a device file other than /dev/null, /dev/fb0, /dev/gs/<panel> and /dev/gs/new with `is a device: read it with a program, e.g. head -c 16 /dev/urandom`, and SHALL print nothing for /dev/null.
 Source: [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) DEVICE, virt_read, read; [kernel/src/agent.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/agent.rs) fs_tool; [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/shell.rs) fs_cmd
 
 #### Scenario: Endless device
@@ -105,6 +149,14 @@ Source: [kernel/src/layout.rs](https://github.com/tcsenpai/ringzero/blob/main/ke
 #### Scenario: Fresh boot
 - **WHEN** /tmp/a.txt exists and the user types `/hibernate discard` then `!poweroff` and boots again
 - **THEN** /tmp is empty
+
+### Requirement: File indexer skips system trees
+The file indexer SHALL walk only the user's files: it SHALL not walk /tmp, /lib, /usr (headers, libraries, sources, licenses), /var/lib/ringzero or the virtual /proc, /sys, /dev and /etc trees.
+Source: [kernel/src/fs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/fs.rs) indexed
+
+#### Scenario: License texts stay out of memory
+- **WHEN** /usr/share/licenses/sqlite/LICENSE exists and the user asks the agent to search the files for "share freely"
+- **THEN** no hit names a path under /usr
 
 ### Requirement: ringzero data under /var/lib/ringzero
 The system SHALL keep its own files under /var/lib/ringzero (mem/journal.log, mem/facts.log, mem/episodes.log, mem/index.bin, mem/index.tsv, hib/image.bin, bootsnap.bin, layout), and the file indexer SHALL not walk that tree.
@@ -177,5 +229,49 @@ Source: [kernel/src/fault.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 #### Scenario: Fault, then a warm reset
 - **WHEN** the kernel faults and the machine is reset without a power-off
 - **THEN** `!cat /var/lib/ringzero/crash/last.txt` prints the dump the console showed
+
+### Requirement: CPU topology files
+The system SHALL serve devices/system/cpu/cpuN/topology/{physical_package_id, core_id, thread_siblings_list, core_cpus_list} in /sys from the topology each CPU reads from CPUID (leaf 0x1F, else 0xB), sibling lists in the Linux cpulist format, and on a hybrid CPU (CPUID leaf 0x1A) devices/cpu_core/cpus (P-cores) and devices/cpu_atom/cpus (E-cores).
+Source: [kernel/src/sysfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/sysfs.rs) nodes, read, cpulist, hybrid; [kernel/src/smp.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/smp.rs) read_topo, topo, core_of, ap_init
+
+#### Scenario: Core siblings
+- **WHEN** the CPU has no SMT (a QEMU guest with one thread per core) and the user types `!cat /sys/devices/system/cpu/cpu3/topology/thread_siblings_list`
+- **THEN** the shell prints `3`
+
+### Requirement: Per-phase engine thread counts
+/sys/module/ringzero/parameters/{prefill,decode,gpu}_threads SHALL set the threads of each batched prefill, each one-token forward and (GPU=1 builds) a GPU turn; 0 means `cores` (defaults 0, 0 or 3/4 of the CPUs in a VM, 1). Excluded workers SHALL sleep in hlt unless `!park off`; results SHALL be bit-identical for every count.
+Source: [kernel/src/smp.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/smp.rs) phase, apply; [kernel/src/engine.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/engine.rs); [kernel/src/llm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/llm.rs) run, gpu_fwd; [kernel/src/sysfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/sysfs.rs) phase_write; [engine/smp.asm](https://github.com/tcsenpai/ringzero/blob/main/engine/smp.asm)
+
+#### Scenario: Fewer threads for decode
+- **WHEN** the user types `!write /sys/module/ringzero/parameters/decode_threads 4` and `/bench`
+- **THEN** the bench line says `cores 4`, `!cores` says `decode 4` and 3 more workers sleep, and the generated tokens are the same as with 8
+
+#### Scenario: Out of range
+- **WHEN** the user writes 99 to decode_threads on 8 CPUs
+- **THEN** the shell prints `write: invalid argument: more threads than online CPUs (0 = the cores setting)` and the value stays
+
+### Requirement: Function job on the worker pool
+The worker pool SHALL run a function over chunks [lo, hi) of a range on every thread in use (job kind 3, `smp::run`), each call writing only its own range's outputs; the memory index's BM25 passes SHALL use it. At boot it SHALL check at every thread count that a 10007-index job writes each index once and log the self-test with PASS.
+Source: [engine/smp.asm](https://github.com/tcsenpai/ringzero/blob/main/engine/smp.asm) tp_run; [kernel/src/smp.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/smp.rs) run, run_selftest; [kernel/src/memidx.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/memidx.rs) bm25, bm25_tf, bm25_score; [kernel/src/main.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/main.rs)
+
+#### Scenario: Boot log
+- **WHEN** the system boots on 8 CPUs
+- **THEN** the boot log has the function job self-test line with PASS
+
+### Requirement: Network files
+With a network device, /proc/net/dev and /proc/net/route SHALL give the interface counters and the routes in Linux's format, and /sys/class/net/eth0 SHALL hold address, operstate (`up` with a lease, else `dormant`), mtu, device and statistics/{rx,tx}_{bytes,packets}. Without one, /proc/net/dev SHALL hold its header lines only.
+Source: [kernel/src/procfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/procfs.rs) read; [kernel/src/sysfs.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/sysfs.rs) nodes, read; [kernel/src/net.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/net.rs) proc_dev, proc_route, sys_eth0
+
+#### Scenario: Link state
+- **WHEN** the guest has a DHCP lease and the user types `!cat /sys/class/net/eth0/operstate`
+- **THEN** the shell prints `up`
+
+### Requirement: Network sockets for programs
+A WASI program SHALL open /dev/tcp/HOST/PORT as a TCP stream and /dev/tls/HOST/PORT as a TLS stream (certificate checked) with read and write on the same fd. A program the agent runs SHALL ask y/N before it opens one, as before a change to the files; `!run` from the shell SHALL not ask.
+Source: [kernel/src/wasi.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wasi.rs) sock_open, path_open, Fd::Sock; [kernel/src/net.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/net.rs) Tcp; [kernel/src/tls.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/tls.rs) Tls
+
+#### Scenario: HTTP from python3
+- **WHEN** the user runs python3 with a script that writes a GET request to /dev/tcp/example.com/80 and reads the answer
+- **THEN** the script reads `HTTP/1.1 200 OK` and the headers
 
 Source of this page: [openspec/specs/unix-tree/spec.md](https://github.com/tcsenpai/ringzero/blob/main/openspec/specs/unix-tree/spec.md)

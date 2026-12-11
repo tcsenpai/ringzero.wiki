@@ -18,12 +18,12 @@ Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) MODE
 - **THEN** that file is the boot model and the edition is `ringzero (custom model)`
 
 ### Requirement: Edition name
-The build SHALL pass the edition name to the kernel in RINGZERO_EDITION: `ringzero Qwen35@<size>-Qwen3@0.6b (Think Twice)` for q8, with `.q4` or `.q4all` after the size for the Q4 builds; a kernel built without it SHALL use `ringzero Qwen35@2b-Qwen3@0.6b (Think Twice)`.
+The build SHALL pass the edition name to the kernel in RINGZERO_EDITION: `ringzero Qwen35@<size>-Qwen3@0.6b (Toolbox)` for q8, with `.q4` or `.q4all` after the size for the Q4 builds; a kernel built without it SHALL use `ringzero Qwen35@2b-Qwen3@0.6b (Toolbox)`.
 Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) EDITION, target kernel; [kernel/src/main.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/main.rs) EDITION; [kernel/build.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/build.rs) main
 
 #### Scenario: 4B q4
 - **WHEN** the user runs `make iso MODEL=4b QUANT=q4`
-- **THEN** the boot banner names `ringzero Qwen35@4b.q4-Qwen3@0.6b (Think Twice)`
+- **THEN** the boot banner names `ringzero Qwen35@4b.q4-Qwen3@0.6b (Toolbox)`
 
 ### Requirement: EMBED
 `EMBED` SHALL name the embedder file, default models/qwen3-embed-0.6b-q8_0-v3.asmbin, copied into the ISO as boot/embed.asmbin.
@@ -66,7 +66,7 @@ Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) targ
 - **THEN** the kernel build fails with `RINGZERO_CONF_ASK / RINGZERO_ROUNDS: an integer (percent 0..100 / rounds 1..20)`
 
 ### Requirement: Data disk
-`make disk` SHALL create build/disk.img as a whole-volume FAT32 of DISK_MB MiB (512 by default) labelled RINGZERO, and SHALL never overwrite an existing image.
+`make disk` SHALL create build/disk.img as a whole-volume FAT32 of DISK_MB MiB (2048 by default) labelled RINGZERO, and SHALL never overwrite an existing image.
 Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) DISK_MB, LOCAL_DISK, target iso, target disk
 
 #### Scenario: Existing disk
@@ -97,8 +97,24 @@ Source: [kernel/src/mem.rs](https://github.com/tcsenpai/ringzero/blob/main/kerne
 - **WHEN** the kernel is built without RINGZERO_HEAP_MIB
 - **THEN** the heap is 192 MiB
 
+### Requirement: Wasmtime build switch
+The kernel SHALL be built with the Cargo feature `wasmtime` unless `make` is given WASMTIME=0, SHALL embed the manifest file named by RINGZERO_CWASM (the Makefile passes CWASM_DIR/manifest.txt when it exists; none: no pinned modules) and SHALL size Wasmtime's code region from RINGZERO_CODE_MIB (default 192).
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) WASMTIME, kernel; [kernel/build.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/build.rs) main; [kernel/src/wt.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/wt.rs) MANIFEST, CODE_MIB
+
+#### Scenario: ISO built before the apps
+- **WHEN** `make iso` runs with no build/cwasm/manifest.txt
+- **THEN** the boot log says `wt: Wasmtime 44.0.3 AOT, 0 pinned .cwasm` and every program runs on wasmi
+
+### Requirement: Precompiled apps
+`make cwasm` SHALL precompile every `$(WASM_DIR)/*.wasm`, `$(XCC_DIR)/root/bin/cc.wasm` and CWASM_EXTRA with tools/wtc into CWASM_DIR (default build/cwasm) and write CWASM_DIR/manifest.txt, one line `NAME WASM_SHA256 CWASM_SHA256` per program; `make wasm-apps` and `make xcc` SHALL run it and copy the .cwasm files to /var/lib/ringzero/cwasm on the disk.
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) CWASM_DIR, cwasm, CWASM_DISK; [tools/cwasm.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/cwasm.sh); tools/wtc
+
+#### Scenario: an app rebuilt
+- **WHEN** build/wasm/lua.wasm is newer than build/cwasm/lua.cwasm and `make cwasm` runs
+- **THEN** only lua.cwasm is compiled again and its manifest line carries the new hashes
+
 ### Requirement: Beta build
-`make beta` SHALL build ringzero-beta-2b-q8.iso, then ringzero-beta-4b-q4.iso, both with the goal judge JUDGE, then a fresh data disk with the apps in build/beta, and write SHA256SUMS; SOURCE_DATE_EPOCH SHALL default to the last commit time so two runs on the same tree give the same bytes.
+`make beta` SHALL build a fresh data disk with the apps in build/beta first (T190: the kernels pin its .cwasm files), then ringzero-beta-2b-q8.iso and ringzero-beta-4b-q4.iso, both with the goal judge JUDGE, and write SHA256SUMS; SOURCE_DATE_EPOCH SHALL default to the last commit time so two runs on the same tree give the same bytes.
 Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) target beta
 
 #### Scenario: Checksums
@@ -122,7 +138,7 @@ Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) VNC_
 - **THEN** the client asks for a password and `ringzero` opens the framebuffer
 
 ### Requirement: Build variables rebuild the kernel
-kernel/build.rs SHALL declare rerun-if-env-changed for every RINGZERO_* variable the kernel reads at build time (KV, EDITION, MANVEC, CONF_ASK, ROUNDS, HEAP_MIB, WASM_MIB, UPY_HEAP_MIB), so changing one of them alone rebuilds the kernel.
+kernel/build.rs SHALL declare rerun-if-env-changed for every RINGZERO_* variable the kernel reads at build time (KV, EDITION, MANVEC, CONF_ASK, ROUNDS, HEAP_MIB, WASM_MIB, UPY_HEAP_MIB, CWASM, CODE_MIB), so changing one of them alone rebuilds the kernel.
 Source: [kernel/build.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/build.rs) main, upy
 
 #### Scenario: Heap changed alone
@@ -164,5 +180,41 @@ Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) FAUL
 #### Scenario: Normal build
 - **WHEN** the user types `!fault pf` on an ISO built without FAULTTEST
 - **THEN** the shell answers that the command is unknown
+
+### Requirement: C compiler on the disk
+`make xcc` SHALL refuse while a guest has the disk open, and otherwise reset XCC to the commit pinned in tools/xcc.sh, apply tools/xcc/libc.patch to its libc, build it from clean (wcc natively, then cc.wasm and XCC's libc with wcc) and copy cc.wasm to /bin, the headers to /usr/include, wcrt0.a and wlibc.a to /usr/lib and XCC's license to /usr/share/licenses/xcc, replacing same-name files and keeping every other file.
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) target xcc; [tools/xcc.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/xcc.sh); [tools/xcc/libc.patch](https://github.com/tcsenpai/ringzero/blob/main/tools/xcc/libc.patch)
+
+#### Scenario: Guest running
+- **WHEN** a guest has build/disk.img open
+- **THEN** `make xcc` prints `refusing: a guest has build/disk.img open`
+
+#### Scenario: Patched libc
+- **WHEN** `make xcc` has run
+- **THEN** XCC's tree in XCC_DIR/src differs from the pinned commit only by tools/xcc/libc.patch, and wlibc.a's malloc is the size-class allocator
+
+### Requirement: Lua sources on the disk
+`make lua-src` SHALL refuse while a guest has the disk open, and otherwise fetch Lua and its test suite at the version and sha256 pinned in tools/lua.sh, apply tools/lua/lua-5.4.8-wcc.patch, and copy the sources, tools/lua/rz, the test files, check.lua and repl.txt to /usr/src/lua on the disk, and write the ringzero build commands to LUA_DIR/cmds.txt.
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) target lua-src; [tools/lua.sh](https://github.com/tcsenpai/ringzero/blob/main/tools/lua.sh)
+
+#### Scenario: Guest running
+- **WHEN** a guest has build/disk.img open
+- **THEN** `make lua-src` prints `refusing: a guest has build/disk.img open`
+
+### Requirement: Experimental GPU build
+`make iso GPU=1` SHALL build the kernel with the Cargo feature `gpu`, which adds upstream llm.asm's NVIDIA GA10x driver and Qwen3.5 GPU engine and boots them from the gsp.bin and model.gguf modules; without GPU=1 none of it SHALL be compiled. Without a card, the firmware or the GGUF module the kernel SHALL log why and run on the CPU engine.
+Source: [Makefile](https://github.com/tcsenpai/ringzero/blob/main/Makefile) GPU, GPU_FEATURES; [kernel/src/gpu.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/gpu.rs) init
+
+#### Scenario: GPU=1 kernel without the firmware module
+- **WHEN** a GPU=1 kernel boots with an NVIDIA card and no gsp.bin module
+- **THEN** the log has a `gpu: no gsp.bin module` line and the system runs on the CPU engine
+
+### Requirement: GPU engine switch
+In a GPU=1 build, /sys/module/nvidia/parameters/enable SHALL be N at boot and SHALL accept Y only when the GPU engine is ready. With Y, /gen, the bench and the agent context SHALL run on the GPU engine; an engine failure SHALL hand the step to the CPU engine and set the switch back to N.
+Source: [kernel/src/gpu.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/gpu.rs) param_write, ctx_forward, fail; [kernel/src/llm.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/llm.rs) fwd
+
+#### Scenario: Switch without an engine
+- **WHEN** a GPU=1 kernel runs without a ready GPU engine and the user types `!write /sys/module/nvidia/parameters/enable Y`
+- **THEN** the write fails with `no GPU engine (see /proc/driver/nvidia/information)`
 
 Source of this page: [openspec/specs/build-options/spec.md](https://github.com/tcsenpai/ringzero/blob/main/openspec/specs/build-options/spec.md)

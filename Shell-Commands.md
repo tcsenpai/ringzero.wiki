@@ -218,7 +218,7 @@ Source: [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 - **THEN** agentd::man runs with the argument `undo`
 
 ### Requirement: Benchmark and debug commands
-`/bench` SHALL run a 64-token decode bench, `/fill [tokens]` a prefill and decode at that fill (1024 by default), `/prefill [B] [avx2|vnni]` a timed boot prefix prefill, `/spec [N]` a check of N speculative verifier positions (16 by default) and `/gen <n> <text>` greedy ids with logit margins.
+`/bench` SHALL run a 64-token decode bench, `/fill [tokens]` a prefill and decode at that fill (1024 by default), `/prefill [B] [avx2|vnni|avx512]` a timed boot prefix prefill, `/spec [N]` a check of N speculative verifier positions (16 by default) and `/gen <n> <text>` greedy ids with logit margins.
 Source: [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/shell.rs) CMDS, run
 
 #### Scenario: gen usage
@@ -274,6 +274,10 @@ Source: [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 | `!rm` | `-r` | `[-r] PATH` | delete a file, or a directory with -r (asks y/N) |
 | `!df` |  |  | disk size and free space |
 | `!sync` |  |  | flush the disk (poweroff and reboot do it too) |
+| `!ip` | `addr` `route` | `[addr\|route]` | network: address, gateway and DNS from DHCP |
+| `!ping` |  | `HOST [-c N]` | ICMP echo, N times (4) |
+| `!host` |  | `NAME` | look a name up in DNS |
+| `!curl` | `-L` `-I` `-o` | `[-L] [-I] [-o PATH] URL` | HTTP or HTTPS GET: print the body, or save it with -o (-L follows redirects, -I headers only) |
 | `!py` | `-f` | `CODE \| -f PATH` | run MicroPython (one line echoes values; 10 s budget, Ctrl-C stops it) |
 | `!wasm` |  | `PATH\|NAME [ARGS] [< FILE]` | run a WASI program (NAME = /bin/NAME.wasm, else a coreutils tool; 60 s budget, Ctrl-C stops it) |
 | `!run` |  | `NAME [ARGS] [< FILE]` | same as !wasm |
@@ -310,8 +314,24 @@ Source: [kernel/src/shell.rs](https://github.com/tcsenpai/ringzero/blob/main/ker
 | `/bench` |  |  | 64-token decode bench (the conversation is restored after) |
 | `/fill` |  | `<tokens>` | prefill + decode speed at that context fill |
 | `/gen` |  | `<n> <text>` | debug: greedy ids + logit margins |
-| `/prefill` | `avx2` `vnni` | `[B] [avx2\|vnni]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
+| `/prefill` | `avx2` `vnni` `avx512` | `[B] [avx2\|vnni\|avx512]` | prompt block (1 = per token, 64 max) and matmul kernel: time the boot prefix + state hash |
 | `/spec` |  | `[N]` | debug: speculative verifier logits for N positions (16) vs one transformer_forward each, and their times |
 | `/multi` |  | `[N] [T]` | N streams decoded together vs alone: aggregate tok/s, ids and logits the same (T tokens each, 64) |
+
+### Requirement: Network commands
+With a virtio-net device the kernel SHALL ask for a DHCP lease at boot, wait for it up to 3 s and keep asking in the background. `!ip [addr|route]` SHALL print the address, link and counters or the default route and DNS servers, `!ping HOST [-c N]` SHALL send N ICMP echoes (4 by default) and `!host NAME` SHALL print the DNS A record. Without a network device each of them SHALL say so and do nothing.
+Source: [kernel/src/net.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/net.rs) init, shell_cmd, ip, ping, resolve
+
+#### Scenario: No network device
+- **WHEN** QEMU has no virtio-net device and the user types `!ip`
+- **THEN** the shell prints `[net] no network device (start QEMU with -netdev user,id=n0 -device virtio-net-pci,netdev=n0)`
+
+### Requirement: curl command
+`!curl [-L] [-I] [-o PATH] URL` SHALL do an HTTP or HTTPS GET (HEAD with -I), print the body or save it to PATH, and follow redirects, at most 5, only with -L. HTTPS SHALL check the server's certificate against the built-in Mozilla roots and refuse the connection when the check fails.
+Source: [kernel/src/http.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/http.rs) shell_cmd, get, request; [kernel/src/tls.rs](https://github.com/tcsenpai/ringzero/blob/main/kernel/src/tls.rs) config
+
+#### Scenario: Redirect without -L
+- **WHEN** a URL answers 301 and the user types `!curl URL`
+- **THEN** the shell prints `[curl] 301 ...: redirect to LOCATION (add -L to follow)` and no body
 
 Source of this page: [openspec/specs/shell-commands/spec.md](https://github.com/tcsenpai/ringzero/blob/main/openspec/specs/shell-commands/spec.md)
